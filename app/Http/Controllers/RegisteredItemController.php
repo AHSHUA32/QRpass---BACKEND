@@ -557,6 +557,16 @@ class RegisteredItemController extends Controller
                 null,
         ]);
 
+        // QRpass PCO approval receipt: only the authenticated approving officer.
+        Notification::create([
+            'user_id' => $approver->id,
+            'type' => 'item_approved',
+            'title' => 'Item Registration Approved',
+            'message' => 'You successfully approved the registration of "' . $item->item_name . '" (QR ID: ' . $item->qr_code . ').',
+            'is_read' => false,
+            'read_at' => null,
+        ]);
+
         AuditLogger::log(
             action:
                 'approve_item',
