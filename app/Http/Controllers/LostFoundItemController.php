@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\LostFoundItem;
+use App\Models\Notification;
+use Illuminate\Support\Facades\DB;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -215,6 +217,7 @@ if ($request->hasFile('photo')) {
                 ], 422);
             }
 
+            $item = DB::transaction(function () use ($user, $validated, $finder, $photoPath) {
             $item = LostFoundItem::create([
                 'reported_by' =>
                     $user->id,
@@ -278,6 +281,9 @@ if ($request->hasFile('photo')) {
                 'claimed_at' =>
                     null,
             ]);
+            $this->notifyStudentsOfReport($item);
+            return $item;
+            });
 
             $item->load([
                 'finder:id,name,username,role',
@@ -315,6 +321,7 @@ if ($request->hasFile('photo')) {
             ], 422);
         }
 
+        $item = DB::transaction(function () use ($user, $validated, $lostBy, $photoPath) {
         $item = LostFoundItem::create([
             'reported_by' =>
                 $user->id,
@@ -380,6 +387,9 @@ if ($request->hasFile('photo')) {
             'claimed_at' =>
                 null,
         ]);
+        $this->notifyStudentsOfReport($item);
+        return $item;
+        });
 
         $item->load([
             'finder:id,name,username,role',
@@ -793,8 +803,11 @@ if ($request->hasFile('photo')) {
 
             // CSU has checked ownership evidence at the office.
             // Mark as Claimed ONLY after verification; do not auto-approve student requests.
-            $item->status = 'Claimed';
-            $item->save();
+            DB::transaction(function () use ($item) {
+                $item->status = 'Claimed';
+                $item->save();
+                $this->notifyConcernedStudent($item->claimed_by, $item, 'claimed', 'Item Claim Approved', 'CSU has verified your claim for "' . $item->item_name . '". Item release confirmed.');
+            });
 
             $item->load([
                 'finder:id,name,username,role',
@@ -871,10 +884,11 @@ if ($request->hasFile('photo')) {
         $item->date_found =
             $validated['date_found'];
 
-        $item->status =
-            'Recovered';
-
-        $item->save();
+        DB::transaction(function () use ($item) {
+            $item->status = 'Recovered';
+            $item->save();
+            $this->notifyConcernedStudent($item->lost_by_user_id, $item, 'recovered', 'Item Recovered', 'Your reported lost item "' . $item->item_name . '" has been marked recovered by CSU.');
+        });
 
         $item->load([
             'finder:id,name,username,role',
@@ -1001,4 +1015,47 @@ if ($request->hasFile('photo')) {
             $path
         );
     }
+    // QRPASS_STUDENT_LOST_FOUND_NOTIFICATIONS_V1
+    private function notifyStudentsOfReport(LostFoundItem $item): void
+    {
+        $lost = strtolower((string) $item->report_type) === 'lost';
+        $kind = $lost ? 'lost' : 'found';
+        $location = $lost ? $item->location_lost : $item->location_found;
+        $title = $lost ? 'New Lost Item Reported' : 'New Found Item Reported';
+        $message = 'Item "' . $item->item_name . '" has been reported ' . $kind
+            . ($location ? ' at ' . $location : '') . '. View Lost & Found for details.';
+        User::where('role', 'student')->where('status', 'approved')
+            ->select('id')->chunkById(500, function ($students) use ($item, $kind, $title, $message) {
+                $now = now();
+                $rows = [];
+                foreach ($students as $student) {
+                    $rows[] = [
+                        'user_id' => $student->id,
+                        'type' => 'student_lost_found_' . $item->id . '_' . $kind,
+                        'title' => $title,
+                        'message' => $message,
+                        'is_read' => false,
+                        'read_at' => null,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+                }
+                if ($rows) Notification::insert($rows);
+            });
+    }
+
+    private function notifyConcernedStudent($userId, LostFoundItem $item, string $event, string $title, string $message): void
+    {
+        if (!$userId || !User::whereKey($userId)->where('role', 'student')->where('status', 'approved')->exists()) return;
+        Notification::firstOrCreate([
+            'user_id' => $userId,
+            'type' => 'student_lost_found_' . $item->id . '_' . $event,
+        ], [
+            'title' => $title,
+            'message' => $message,
+            'is_read' => false,
+            'read_at' => null,
+        ]);
+    }
+
 }
