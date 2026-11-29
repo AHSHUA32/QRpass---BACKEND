@@ -254,6 +254,7 @@ class RegisteredItemController extends Controller
         Request $request,
         $id
     ) {
+        return DB::transaction(function () use ($request, $id) {
         $item =
             RegisteredItem::where(
                 'id',
@@ -263,6 +264,7 @@ class RegisteredItemController extends Controller
                     'user_id',
                     $request->user()->id
                 )
+                ->lockForUpdate()
                 ->firstOrFail();
 
         $isPending =
@@ -350,13 +352,30 @@ class RegisteredItemController extends Controller
                 $request->user()
         );
 
-        $item->delete();
+        $deletedName = $item->item_name;
+        $deletedOwner = $item->user_id;
+        if (!$item->delete()) {
+            abort(409, 'Unable to delete this permit.');
+        }
+
+        // QRpass student deletion receipt: notify only the owner after deletion.
+        if ($request->user()->role === 'student') {
+            Notification::create([
+                'user_id' => $deletedOwner,
+                'type' => 'item_deleted',
+                'title' => 'Item Registration Deleted',
+                'message' => 'Your registration request for "' . $deletedName . '" has been successfully deleted.',
+                'is_read' => false,
+                'read_at' => null,
+            ]);
+        }
 
         return response()->json([
             'message' =>
                 $displayStatus .
                 ' permit deleted successfully.',
         ]);
+        });
     }
 
 
