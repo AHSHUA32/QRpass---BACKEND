@@ -71,6 +71,17 @@ class NotificationController extends Controller
                 $user->id
             );
 
+        // QRPASS_SYSADMIN_FOCUSED_NOTIFICATIONS: preserve history but exclude routine operational notifications.
+        if ($user->role === 'sysadmin') {
+            $notificationsQuery->where(function ($query) {
+                $query->whereNull('type')->orWhere(function ($allowed) {
+                    foreach (['admin_item_registration_', 'admin_item_approved_', 'admin_lost_found_'] as $prefix) {
+                        $allowed->whereRaw('LEFT(type, ?) <> ?', [strlen($prefix), $prefix]);
+                    }
+                });
+            });
+        }
+
         $notifications =
             $notificationsQuery
                 ->latest()
@@ -398,88 +409,6 @@ class NotificationController extends Controller
     ): void {
         /*
         |--------------------------------------------------------------------------
-        | NEW ITEM REGISTRATIONS
-        |--------------------------------------------------------------------------
-        */
-
-        $registeredItems =
-            RegisteredItem::where(
-                'created_at',
-                '>=',
-                now()->subDays(7)
-            )
-                ->latest(
-                    'created_at'
-                )
-                ->limit(30)
-                ->get();
-
-        foreach (
-            $registeredItems as
-            $item
-        ) {
-            $this->createRoleNotification(
-                user:
-                    $user,
-
-                type:
-                    'admin_item_registration_' .
-                    $item->id,
-
-                title:
-                    'New Item Registration',
-
-                message:
-                    'Item "' .
-                    $item->item_name .
-                    '" was registered in QRPass. Current status: ' .
-                    ucfirst(
-                        (string) (
-                            $item->status ??
-                            'pending'
-                        )
-                    ) .
-                    '.'
-            );
-
-
-            /*
-            |--------------------------------------------------------------------------
-            | APPROVED / QR ISSUED EVENT
-            |--------------------------------------------------------------------------
-            */
-
-            if (
-                $item->status ===
-                    'approved' &&
-                !empty(
-                    $item->qr_code
-                )
-            ) {
-                $this->createRoleNotification(
-                    user:
-                        $user,
-
-                    type:
-                        'admin_item_approved_' .
-                        $item->id,
-
-                    title:
-                        'Item Approved & QR Issued',
-
-                    message:
-                        'Item "' .
-                        $item->item_name .
-                        '" was approved and issued QR ID ' .
-                        $item->qr_code .
-                        '.'
-                );
-            }
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
         | SECURITY INCIDENTS
         |--------------------------------------------------------------------------
         */
@@ -552,89 +481,20 @@ class NotificationController extends Controller
 
         /*
         |--------------------------------------------------------------------------
-        | LOST & FOUND ACTIVITY
-        |--------------------------------------------------------------------------
-        */
-
-        $lostFoundItems =
-            LostFoundItem::where(
-                'updated_at',
-                '>=',
-                now()->subDays(7)
-            )
-                ->latest(
-                    'updated_at'
-                )
-                ->limit(30)
-                ->get();
-
-        foreach (
-            $lostFoundItems as
-            $lostFound
-        ) {
-            $status =
-                strtolower(
-                    trim(
-                        (string) (
-                            $lostFound->status ??
-                            'open'
-                        )
-                    )
-                );
-
-            $reportType =
-                strtolower(
-                    trim(
-                        (string) (
-                            $lostFound->report_type ??
-                            'found'
-                        )
-                    )
-                );
-
-            $itemName =
-                $this->firstNonEmpty([
-                    $lostFound->item_name ??
-                        null,
-
-                    'Lost & Found item',
-                ]);
-
-            $this->createRoleNotification(
-                user:
-                    $user,
-
-                type:
-                    'admin_lost_found_' .
-                    $lostFound->id .
-                    '_' .
-                    $this->safeTypePart(
-                        $status
-                    ),
-
-                title:
-                    'Lost & Found Activity',
-
-                message:
-                    ucfirst(
-                        $reportType
-                    ) .
-                    ' item "' .
-                    $itemName .
-                    '" — Status: ' .
-                    ucfirst(
-                        $status
-                    ) .
-                    '.'
-            );
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
         | RECENT USER ACCOUNTS
         |--------------------------------------------------------------------------
         */
+
+        // Alert only after repeated failed attempts reach the configured threshold.
+        $failedLogins = \App\Models\AuditLog::where('action', 'login_failed')
+            ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(500)->get();
+        foreach ($failedLogins as $log) {
+            $metadata = $log->metadata ?? [];
+            $max = (int) ($metadata['max_attempts'] ?? 0);
+            if ($max < 1 || (int) ($metadata['failed_attempt'] ?? 0) < $max) continue;
+            $this->createRoleNotification($user, 'admin_suspicious_login_'.$log->id,
+                'Suspicious Login Activity', 'Repeated failed login attempts reached the configured security limit. Review Audit Logs.');
+        }
 
         $users =
             User::where(
