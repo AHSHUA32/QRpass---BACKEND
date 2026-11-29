@@ -36,6 +36,7 @@ return [
     */
 
     'mailers' => [
+        'gmail_api' => ['transport' => 'gmail_api'],
 
         'smtp' => [
             'transport' => 'smtp',
@@ -111,7 +112,7 @@ return [
     */
 
     'from' => [
-        'address' => env('MAIL_FROM_ADDRESS', 'hello@example.com'),
+        'address' => env('MAIL_MAILER') === 'gmail_api' ? env('GMAIL_SENDER_EMAIL') : env('MAIL_FROM_ADDRESS', 'hello@example.com'),
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
     ],
 

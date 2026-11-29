@@ -19,6 +19,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        \Illuminate\Support\Facades\Mail::extend('gmail_api', function (array $config = []) {
+            return new \App\Mail\GmailApiTransport();
+        });
     }
 }
