@@ -8,29 +8,30 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('announcement_views', function (Blueprint $table) {
+        Schema::create('registered_items', function (Blueprint $table) {
             $table->id();
-
-            $table->foreignId('announcement_id')
-                ->constrained('announcements')
-                ->cascadeOnDelete();
 
             $table->foreignId('user_id')
                 ->constrained('users')
                 ->cascadeOnDelete();
 
-            $table->timestamp('viewed_at')
-                ->useCurrent();
+            $table->string('item_name');
+            $table->string('brand_model')->nullable();
+            $table->string('serial_number')->nullable()->unique();
+            $table->string('color')->nullable();
+            $table->string('item_type');
+            $table->string('purpose')->nullable();
 
-            $table->unique([
-                'announcement_id',
-                'user_id',
-            ]);
+            $table->string('status')->default('pending');
+
+            $table->string('qr_code')->nullable()->unique();
+
+            $table->timestamps();
         });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists('announcement_views');
+        Schema::dropIfExists('registered_items');
     }
 };
