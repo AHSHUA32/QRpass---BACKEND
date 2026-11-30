@@ -71,6 +71,13 @@ class NotificationController extends Controller
                 $user->id
             );
 
+        // QRPASS_CSU_NO_PERMIT_READY_V1
+        if ($user->role === 'security') {
+            $notificationsQuery->where(function ($query) {
+                $query->whereNull('type')->orWhereRaw('LEFT(type, ?) <> ?', [20, 'security_item_ready_']);
+            });
+        }
+
         // QRPASS_SYSADMIN_AUDIT_FEED_V2
         if ($user->role === 'sysadmin') {
             $notificationsQuery->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_']);
@@ -179,62 +186,7 @@ class NotificationController extends Controller
     private function syncSecurityNotifications(
         User $user
     ): void {
-        /*
-        |--------------------------------------------------------------------------
-        | RECENT APPROVED QR PERMITS
-        |--------------------------------------------------------------------------
-        |
-        | CSU needs to know when a newly-approved QR permit becomes available
-        | for gate verification.
-        |
-        */
-
-        $approvedItems =
-            RegisteredItem::where(
-                'status',
-                'approved'
-            )
-                ->whereNotNull(
-                    'qr_code'
-                )
-                ->where(
-                    'updated_at',
-                    '>=',
-                    now()->subDays(7)
-                )
-                ->latest(
-                    'updated_at'
-                )
-                ->limit(30)
-                ->get();
-
-        foreach (
-            $approvedItems as
-            $item
-        ) {
-            $this->createRoleNotification(
-                user:
-                    $user,
-
-                type:
-                    'security_item_ready_' .
-                    $item->id,
-
-                title:
-                    'QR Permit Ready for Verification',
-
-                message:
-                    'Item "' .
-                    $item->item_name .
-                    '" with QR ID ' .
-                    (
-                        $item->qr_code ??
-                        'N/A'
-                    ) .
-                    ' has been approved and is ready for CSU gate verification.'
-            );
-        }
-
+        // CSU verifies permits at the gate; approval notifications are not required.
 
         /*
         |--------------------------------------------------------------------------
