@@ -79,27 +79,17 @@ class AuthController extends Controller
 
         $lockMinutes = 15;
 
-        $loginIdentifier =
-            strtolower(
-                trim(
-                    $request->username
-                )
-            ) .
-            '|' .
-            $request->ip();
-
-        $keyHash =
-            sha1(
-                $loginIdentifier
-            );
-
-        $attemptsKey =
-            'qrpass_login_attempts_' .
-            $keyHash;
-
-        $lockKey =
-            'qrpass_login_lock_' .
-            $keyHash;
+        // QRPASS_ACCOUNT_LOCKOUT_V2: shared persistent cache, independent of IP.
+        $user = User::where('username', $loginId)->first();
+        $keyHash = $this->loginAccountKey($user, $loginId);
+        $attemptsKey = 'qrpass_login_attempts_v2_' . $keyHash;
+        $lockKey = 'qrpass_login_lock_v2_' . $keyHash;
+        $loginCache = Cache::store('database');
+        $guard = $loginCache->lock('qrpass_login_guard_v2_' . $keyHash, 120);
+        if (!$guard->get()) {
+            return response()->json(['message' => 'Login is being processed. Please try again shortly.'], 429);
+        }
+        try {
 
         /*
         |--------------------------------------------------------------------------
@@ -108,7 +98,7 @@ class AuthController extends Controller
         */
 
         $lockedUntil =
-            Cache::get(
+            $loginCache->get(
                 $lockKey
             );
 
@@ -144,10 +134,12 @@ class AuthController extends Controller
                                 : 's'
                         ) .
                         '.',
-                ], 429);
+                    'retry_after' => $remainingSeconds,
+                    'locked_until' => $lockedUntilTimestamp,
+                ], 429)->header('Retry-After', (string) $remainingSeconds);
             }
 
-            Cache::forget(
+            $loginCache->forget(
                 $lockKey
             );
         }
@@ -158,11 +150,7 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $user =
-            User::where(
-                'username',
-                $request->username
-            )->first();
+        // Account was resolved before acquiring the shared guard.
 
         /*
         |--------------------------------------------------------------------------
@@ -178,7 +166,7 @@ class AuthController extends Controller
             )
         ) {
             $failedAttempts =
-                (int) Cache::get(
+                (int) $loginCache->get(
                     $attemptsKey,
                     0
                 ) + 1;
@@ -240,13 +228,13 @@ class AuthController extends Controller
                         $lockMinutes
                     );
 
-                Cache::put(
+                $loginCache->put(
                     $lockKey,
                     $lockUntil->timestamp,
                     $lockUntil
                 );
 
-                Cache::forget(
+                $loginCache->forget(
                     $attemptsKey
                 );
 
@@ -295,7 +283,9 @@ class AuthController extends Controller
                         'Too many failed login attempts. Login has been temporarily locked for ' .
                         $lockMinutes .
                         ' minutes.',
-                ], 429);
+                    'retry_after' => $lockMinutes * 60,
+                    'locked_until' => $lockUntil->timestamp,
+                ], 429)->header('Retry-After', (string) ($lockMinutes * 60));
             }
 
             /*
@@ -304,7 +294,7 @@ class AuthController extends Controller
             |--------------------------------------------------------------------------
             */
 
-            Cache::put(
+            $loginCache->put(
                 $attemptsKey,
                 $failedAttempts,
                 now()->addMinutes(
@@ -330,6 +320,8 @@ class AuthController extends Controller
                             : 's'
                     ) .
                     ' remaining.',
+                'remaining_attempts' => $remainingAttempts,
+                'max_attempts' => $maxAttempts,
             ], 401);
         }
 
@@ -362,13 +354,7 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        Cache::forget(
-            $attemptsKey
-        );
-
-        Cache::forget(
-            $lockKey
-        );
+        // Reset failures only after full authentication.
 
         /*
         |--------------------------------------------------------------------------
@@ -508,6 +494,8 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
+        $loginCache->forget($attemptsKey);
+        $loginCache->forget($lockKey);
         $token =
             $user
                 ->createToken(
@@ -558,6 +546,9 @@ class AuthController extends Controller
                     $user
                 ),
         ]);
+        } finally {
+            $guard->release();
+        }
     }
 
 
@@ -624,6 +615,29 @@ class AuthController extends Controller
                     'Unable to verify this login request.',
             ], 422);
         }
+
+        $keyHash = $this->loginAccountKey($user, (string) $user->username);
+        $loginCache = Cache::store('database');
+        $guard = $loginCache->lock('qrpass_login_guard_v2_' . $keyHash, 120);
+        if (!$guard->get()) {
+            return response()->json(['message' => 'Login is being processed. Please try again shortly.'], 429);
+        }
+        try {
+        $lockedUntil = (int) $loginCache->get('qrpass_login_lock_v2_' . $keyHash, 0);
+        if ($lockedUntil > now()->timestamp) {
+            $remainingSeconds = $lockedUntil - now()->timestamp;
+            Cache::forget($challengeKey);
+            return response()->json([
+                'message' => 'Too many failed login attempts. Please try again after the cooldown.',
+                'retry_after' => $remainingSeconds,
+                'locked_until' => $lockedUntil,
+            ], 429)->header('Retry-After', (string) $remainingSeconds);
+        }
+        $challenge = Cache::get($challengeKey);
+        if (!$challenge || (int) ($challenge['user_id'] ?? 0) !== (int) $user->id) {
+            return response()->json(['message' => 'The verification code has expired. Please log in again.'], 422);
+        }
+        $user->refresh();
 
         /*
         |--------------------------------------------------------------------------
@@ -769,6 +783,8 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
+        $loginCache->forget('qrpass_login_attempts_v2_' . $keyHash);
+        $loginCache->forget('qrpass_login_lock_v2_' . $keyHash);
         $token =
             $user
                 ->createToken(
@@ -825,6 +841,9 @@ class AuthController extends Controller
                     $user
                 ),
         ]);
+        } finally {
+            $guard->release();
+        }
     }
 
 
@@ -833,6 +852,11 @@ class AuthController extends Controller
     | LOGOUT
     |--------------------------------------------------------------------------
     */
+
+    private function loginAccountKey(?User $user, string $identifier): string
+    {
+        return hash('sha256', $user ? 'user:' . $user->id : 'unknown:' . mb_strtolower(trim($identifier), 'UTF-8'));
+    }
 
     public function logout(
         Request $request
