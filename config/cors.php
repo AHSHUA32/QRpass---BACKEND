@@ -7,6 +7,7 @@ return [
 
     'allowed_origins' => [
         'https://q-rpass-frontend.vercel.app',
+        'https://qrpass-campus.vercel.app',
         'http://localhost:5173',
         'http://127.0.0.1:5173',
     ],
