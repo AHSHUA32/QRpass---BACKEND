@@ -74,9 +74,9 @@ class SecurityIncidentController extends Controller
         if (in_array($request->input('incident_type'), ['Unregistered Item', 'Unapproved Item'], true)) {
             $request->validate([
                 'item_name' => ['required', 'string', 'max:255', 'regex:/^[\p{L} ]+$/u'],
-                'owner_name' => ['required', 'string', 'max:255', 'regex:/^[\p{L} ]+$/u'],
+                'owner_name' => ['required', 'string', 'max:255'],
                 'owner_id_number' => ['required', 'string', 'max:100', 'regex:/^[0-9]+$/'],
-                'carrier_name' => ['required', 'string', 'max:255', 'regex:/^[\p{L} ]+$/u'],
+                'carrier_name' => ['required', 'string', 'max:255'],
                 'carrier_id_number' => ['required', 'string', 'max:100', 'regex:/^[0-9]+$/'],
                 'direction' => ['required', 'in:IN,OUT'],
             ]);
@@ -90,10 +90,12 @@ class SecurityIncidentController extends Controller
                 'carrier_name' => ['required', 'string', 'max:255'],
                 'carrier_id_number' => ['required', 'string', 'max:100', 'regex:/^[0-9]+$/D'],
             ]);
-            $normalize = static fn ($name) => mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string) $name)), 'UTF-8');
+            // QRPASS_FLAG_NAME_NORMALIZATION_V2
+            // Ignore punctuation and whitespace, not letters or digits.
+            $normalize = static fn ($name) => mb_strtolower(preg_replace('/[\p{P}\s]+/u', '', (string) $name), 'UTF-8');
             foreach (['owner' => 'Owner', 'carrier' => 'Carrier'] as $key => $label) {
                 $student = \App\Models\User::where('role', 'student')->where('username', $request->input($key . '_id_number'))->first();
-                if (!$student || $normalize($student->name) !== $normalize($request->input($key . '_name'))) {
+                if (!$student || $normalize($request->input($key . '_name')) === '' || $normalize($student->name) !== $normalize($request->input($key . '_name'))) {
                     throw \Illuminate\Validation\ValidationException::withMessages([
                         $key . '_id_number' => [$label . ' name and Student ID do not match a registered student. Please check your details.'],
                     ]);
