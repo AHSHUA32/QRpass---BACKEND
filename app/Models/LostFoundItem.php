@@ -41,7 +41,11 @@ class LostFoundItem extends Model
         'claimed_at',
     ];
 
+    // QRPASS_CLAIM_EVIDENCE_V1
+    protected $hidden = ['claim_details'];
+
     protected $casts = [
+        'claim_details' => 'array',
         'date_found' => 'datetime',
         'date_lost' => 'datetime',
         'claimed_at' => 'datetime',
@@ -114,3 +118,4 @@ class LostFoundItem extends Model
         );
     }
 }
+// QRPASS_CLAIM_INSTALL_COMPLETE_V1

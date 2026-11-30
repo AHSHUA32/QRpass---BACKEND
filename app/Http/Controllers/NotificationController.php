@@ -88,6 +88,13 @@ class NotificationController extends Controller
                 ->latest()
                 ->get();
 
+        // QRPASS_CLAIM_EVIDENCE_V1: legacy self-report notices must not appear or count.
+        if ($user->role === 'security') {
+            $ownIds = \Illuminate\Support\Facades\DB::table('lost_found_items')->where('reported_by', $user->id)->pluck('id')->map(fn ($id) => (string) $id)->flip();
+            $notifications = $notifications->reject(function ($notice) use ($ownIds) {
+                return preg_match('/^security_lost_found_([0-9]+)_(found|lost)$/', (string) $notice->type, $match) && $ownIds->has($match[1]);
+            })->values();
+        }
         $unreadCount =
             $notifications
                 ->where(
@@ -295,6 +302,7 @@ class NotificationController extends Controller
                     )
                 );
 
+            if (in_array($status, ['found', 'lost'], true) && (int) $lostFound->reported_by === (int) $user->id) continue;
             $reportType =
                 strtolower(
                     trim(
@@ -414,6 +422,8 @@ class NotificationController extends Controller
         string $title,
         string $message
     ): void {
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user, $type, $title, $message) {
+        User::whereKey($user->id)->lockForUpdate()->firstOrFail();
         Notification::firstOrCreate(
             [
                 'user_id' =>
@@ -436,6 +446,7 @@ class NotificationController extends Controller
                     null,
             ]
         );
+        });
     }
 
 
@@ -511,3 +522,4 @@ class NotificationController extends Controller
         return 'QRPass activity';
     }
 }
+// QRPASS_CLAIM_INSTALL_COMPLETE_V1

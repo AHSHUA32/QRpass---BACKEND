@@ -29,6 +29,12 @@ class LostFoundItemController extends Controller
             ->orderByDesc('created_at')
             ->get();
 
+        // QRPASS_CLAIM_EVIDENCE_V1: do not disclose claim evidence to unrelated students.
+        foreach ($items as $item) {
+            if ($request->user()->role === 'security' || (int) $item->claimed_by === (int) $request->user()->id) {
+                $item->makeVisible('claim_details');
+            }
+        }
         return response()->json([
             'items' => $items,
         ]);
@@ -259,7 +265,7 @@ if ($request->hasFile('photo')) {
                     null,
 
                 'date_found' =>
-                    $validated['date_found'],
+                    $this->normalizeReportDate($validated['date_found']),
 
                 'date_lost' =>
                     null,
@@ -282,6 +288,8 @@ if ($request->hasFile('photo')) {
                     null,
             ]);
             $this->notifyStudentsOfReport($item);
+            $kind = strtolower((string) $item->report_type);
+            $this->notifySecurityOfEvent($item, $kind, 'New ' . ucfirst($kind) . ' Item Report', 'Item "' . $item->item_name . '" was reported ' . $kind . ' by another CSU officer.', (int) $item->reported_by);
             return $item;
             });
 
@@ -366,7 +374,7 @@ if ($request->hasFile('photo')) {
                 null,
 
             'date_lost' =>
-                $validated['date_lost'],
+                $this->normalizeReportDate($validated['date_lost']),
 
             'description' =>
                 !empty($validated['description'])
@@ -388,6 +396,8 @@ if ($request->hasFile('photo')) {
                 null,
         ]);
         $this->notifyStudentsOfReport($item);
+            $kind = strtolower((string) $item->report_type);
+            $this->notifySecurityOfEvent($item, $kind, 'New ' . ucfirst($kind) . ' Item Report', 'Item "' . $item->item_name . '" was reported ' . $kind . ' by another CSU officer.', (int) $item->reported_by);
         return $item;
         });
 
@@ -575,7 +585,7 @@ if ($request->hasFile('photo')) {
                 trim($validated['location_found']);
 
             $item->date_found =
-                $validated['date_found'];
+                $this->normalizeReportDate($validated['date_found']);
         } else {
             $lostBy = User::where(
                 'username',
@@ -596,7 +606,7 @@ if ($request->hasFile('photo')) {
                 trim($validated['location_lost']);
 
             $item->date_lost =
-                $validated['date_lost'];
+                $this->normalizeReportDate($validated['date_lost']);
         }
 
         $item->processed_by_user_id =
@@ -643,107 +653,26 @@ if ($request->hasFile('photo')) {
             ], 403);
         }
 
-        $item = LostFoundItem::findOrFail($id);
-
-        /*
-        |--------------------------------------------------------------------------
-        | ONLY FOUND REPORTS CAN BE CLAIMED
-        |--------------------------------------------------------------------------
-        */
-
-        if (
-            strtolower((string) $item->report_type) !==
-            'found'
-        ) {
-            return response()->json([
-                'message' =>
-                    'Lost reports cannot be claimed.',
-            ], 422);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | ALREADY RECOVERED
-        |--------------------------------------------------------------------------
-        */
-
-        if (
-            strtolower((string) $item->status) ===
-            'recovered'
-        ) {
-            return response()->json([
-                'message' =>
-                    'This item has already been returned to its owner.',
-            ], 422);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | DUPLICATE CLAIM
-        |--------------------------------------------------------------------------
-        */
-
-        if ($item->claimed_by) {
-            if (
-                (int) $item->claimed_by ===
-                (int) $user->id
-            ) {
-                return response()->json([
-                    'message' =>
-                        'You have already submitted a claim for this item.',
-                ], 422);
-            }
-
-            return response()->json([
-                'message' =>
-                    'This item already has a pending claim for Security verification.',
-            ], 422);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | ONLY AVAILABLE FOUND ITEMS CAN RECEIVE A NEW CLAIM
-        |--------------------------------------------------------------------------
-        */
-
-        if (strtolower((string) $item->status) !== 'found') {
-            return response()->json([
-                'message' => 'This item is not currently available for a new claim.',
-            ], 422);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | SAVE CLAIM
-        |--------------------------------------------------------------------------
-        */
-
-        $item->claimed_by =
-            $user->id;
-
-        $item->claimed_at =
-            now();
-
-        // A request alone never verifies ownership. CSU must confirm it.
-        $item->status =
-            'Pending';
-
-        $item->save();
-
-        $item->load([
-            'finder:id,name,username,role',
-            'lostBy:id,name,username,role',
-            'processor:id,name,username,role',
-            'reporter:id,name,username,role',
-            'claimant:id,name,username,role',
+        $details = $request->validate([
+            'contact_number' => ['required', 'string', 'regex:/\A09[0-9]{9}\z/'],
+            'item_description' => ['required', 'string', 'max:2000'],
+            'identifying_features' => ['required', 'string', 'max:2000'],
+            'date_lost' => ['required', 'date_format:Y-m-d', 'before_or_equal:' . now('Asia/Manila')->toDateString()],
+            'location_lost' => ['required', 'string', 'max:255'],
         ]);
-
-        return response()->json([
-            'message' =>
-                'Claim request submitted. Status: Pending CSU Verification. Please visit the Security office with proof of ownership.',
-
-            'item' => $item,
-        ]);
+        return DB::transaction(function () use ($id, $user, $details) {
+            $item = LostFoundItem::lockForUpdate()->findOrFail($id);
+            $status = strtolower((string) $item->status);
+            $legacy = $status === 'pending' && (int) $item->claimed_by === (int) $user->id && empty($item->claim_details);
+            abort_unless(strtolower((string) $item->report_type) === 'found' && (($status === 'found' && !$item->claimed_by) || $legacy), 422, 'This item is not available for a new claim.');
+            $item->claimed_by = $user->id;
+            $item->claimed_at = now();
+            $item->claim_details = array_merge($details, ['name' => $user->name, 'username' => $user->username]);
+            $item->status = 'Pending';
+            $item->save();
+            $this->notifySecurityOfEvent($item, 'pending', 'New Claim Request', $user->name . ' submitted a claim for "' . $item->item_name . '". Review the claim details before release.');
+            return response()->json(['message' => 'Claim request submitted. Please visit the Security office with your school ID and proof of ownership.', 'item' => $item]);
+        });
     }
 
     /*
@@ -794,34 +723,24 @@ if ($request->hasFile('photo')) {
         */
 
         if ($reportType === 'found') {
-            if (!$item->claimed_by || strtolower((string) $item->status) !== 'pending') {
-                return response()->json([
-                    'message' =>
-                        'This found item must have a pending claim before CSU can verify ownership.',
-                ], 422);
-            }
-
-            // CSU has checked ownership evidence at the office.
-            // Mark as Claimed ONLY after verification; do not auto-approve student requests.
-            DB::transaction(function () use ($item) {
+            $checks = $request->validate([
+                'claimant_id' => ['required', 'integer'],
+                'id_verified' => ['required', 'accepted'],
+                'description_verified' => ['required', 'accepted'],
+                'proof_verified' => ['required', 'accepted'],
+            ]);
+            return DB::transaction(function () use ($id, $user, $checks) {
+                $item = LostFoundItem::lockForUpdate()->findOrFail($id);
+                abort_unless(strtolower((string) $item->report_type) === 'found' && strtolower((string) $item->status) === 'pending' && (int) $item->claimed_by === (int) $checks['claimant_id'] && !empty($item->claim_details), 422, 'The pending claim has changed or is missing ownership details. Refresh and review it again.');
                 $item->status = 'Claimed';
+                $item->processed_by_user_id = $user->id;
+                $item->claim_details = array_merge($item->claim_details, ['verified_by' => $user->id, 'verified_at' => now()->toISOString(), 'id_verified' => true, 'description_verified' => true, 'proof_verified' => true]);
                 $item->save();
                 $this->notifyConcernedStudent($item->claimed_by, $item, 'claimed', 'Item Claim Approved', 'CSU has verified your claim for "' . $item->item_name . '". Item release confirmed.');
+                $this->notifySecurityOfEvent($item, 'claimed', 'Item Released', 'Claim verified and item "' . $item->item_name . '" released.');
+                \App\Services\AuditLogger::log(action: 'verify_lost_found_claim', description: $user->name . ' verified and released item "' . $item->item_name . '".', eventType: 'update', module: 'Lost & Found', status: 'success', metadata: ['report_id' => $item->id, 'claimant_id' => $item->claimed_by], user: $user);
+                return response()->json(['message' => 'CSU verified ownership. Item release confirmed.', 'item' => $item]);
             });
-
-            $item->load([
-                'finder:id,name,username,role',
-                'lostBy:id,name,username,role',
-                'processor:id,name,username,role',
-                'reporter:id,name,username,role',
-                'claimant:id,name,username,role',
-            ]);
-
-            return response()->json([
-                'message' =>
-                    'CSU verified ownership. Item status is now Claimed; release confirmed.',
-                'item' => $item,
-            ]);
         }
 
         /*
@@ -882,7 +801,7 @@ if ($request->hasFile('photo')) {
             trim($validated['location_found']);
 
         $item->date_found =
-            $validated['date_found'];
+            $this->normalizeReportDate($validated['date_found']);
 
         DB::transaction(function () use ($item) {
             $item->status = 'Recovered';
@@ -1015,6 +934,26 @@ if ($request->hasFile('photo')) {
             $path
         );
     }
+    private function normalizeReportDate(string $value): string
+    {
+        return \Carbon\CarbonImmutable::parse($value, 'Asia/Manila')
+            ->setTimezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i:s');
+    }
+
+    private function notifySecurityOfEvent(LostFoundItem $item, string $status, string $title, string $message, ?int $exclude = null): void
+    {
+        User::where('role', 'security')->where('status', 'approved')->orderBy('id')->pluck('id')
+            ->each(function ($id) use ($item, $status, $title, $message, $exclude) {
+                if ($exclude !== null && (int) $id === $exclude) return;
+                DB::transaction(function () use ($id, $item, $status, $title, $message) {
+                    User::whereKey($id)->lockForUpdate()->firstOrFail();
+                    Notification::firstOrCreate(['user_id' => $id, 'type' => 'security_lost_found_' . $item->id . '_' . $status], [
+                        'title' => $title, 'message' => $message, 'is_read' => false, 'read_at' => null,
+                    ]);
+                });
+            });
+    }
+
     // QRPASS_STUDENT_LOST_FOUND_NOTIFICATIONS_V1
     private function notifyStudentsOfReport(LostFoundItem $item): void
     {
@@ -1059,3 +998,4 @@ if ($request->hasFile('photo')) {
     }
 
 }
+// QRPASS_CLAIM_INSTALL_COMPLETE_V1
