@@ -71,15 +71,9 @@ class NotificationController extends Controller
                 $user->id
             );
 
-        // QRPASS_SYSADMIN_FOCUSED_NOTIFICATIONS: preserve history but exclude routine operational notifications.
+        // QRPASS_SYSADMIN_AUDIT_FEED_V2
         if ($user->role === 'sysadmin') {
-            $notificationsQuery->where(function ($query) {
-                $query->whereNull('type')->orWhere(function ($allowed) {
-                    foreach (['admin_item_registration_', 'admin_item_approved_', 'admin_lost_found_'] as $prefix) {
-                        $allowed->whereRaw('LEFT(type, ?) <> ?', [strlen($prefix), $prefix]);
-                    }
-                });
-            });
+            $notificationsQuery->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_']);
         }
 
         $notifications =
@@ -404,146 +398,46 @@ class NotificationController extends Controller
     |--------------------------------------------------------------------------
     */
 
-    private function syncSysAdminNotifications(
-        User $user
-    ): void {
-        /*
-        |--------------------------------------------------------------------------
-        | SECURITY INCIDENTS
-        |--------------------------------------------------------------------------
-        */
-
-        $incidents =
-            SecurityIncident::where(
-                'updated_at',
-                '>=',
-                now()->subDays(7)
-            )
-                ->latest(
-                    'updated_at'
-                )
-                ->limit(30)
-                ->get();
-
-        foreach (
-            $incidents as
-            $incident
-        ) {
-            $status =
-                strtolower(
-                    trim(
-                        (string) (
-                            $incident->status ??
-                            'open'
-                        )
-                    )
-                );
-
-            $incidentLabel =
-                $this->firstNonEmpty([
-                    $incident->incident_type ??
-                        null,
-
-                    $incident->type ??
-                        null,
-
-                    $incident->reason ??
-                        null,
-
-                    'Security incident',
-                ]);
-
-            $this->createRoleNotification(
-                user:
-                    $user,
-
-                type:
-                    'admin_security_incident_' .
-                    $incident->id .
-                    '_' .
-                    $this->safeTypePart(
-                        $status
-                    ),
-
-                title:
-                    'Security Incident Activity',
-
-                message:
-                    $incidentLabel .
-                    ' — Status: ' .
-                    ucfirst(
-                        $status
-                    ) .
-                    '.'
-            );
-        }
-
-
-        /*
-        |--------------------------------------------------------------------------
-        | RECENT USER ACCOUNTS
-        |--------------------------------------------------------------------------
-        */
-
-        // Alert only after repeated failed attempts reach the configured threshold.
-        $failedLogins = \App\Models\AuditLog::where('action', 'login_failed')
-            ->where('created_at', '>=', now()->subDays(7))->latest('id')->limit(500)->get();
-        foreach ($failedLogins as $log) {
-            $metadata = $log->metadata ?? [];
-            $max = (int) ($metadata['max_attempts'] ?? 0);
-            if ($max < 1 || (int) ($metadata['failed_attempt'] ?? 0) < $max) continue;
-            $this->createRoleNotification($user, 'admin_suspicious_login_'.$log->id,
-                'Suspicious Login Activity', 'Repeated failed login attempts reached the configured security limit. Review Audit Logs.');
-        }
-
-        $users =
-            User::where(
-                'created_at',
-                '>=',
-                now()->subDays(7)
-            )
-                ->where(
-                    'id',
-                    '!=',
-                    $user->id
-                )
-                ->latest(
-                    'created_at'
-                )
-                ->limit(30)
-                ->get();
-
-        foreach (
-            $users as
-            $account
-        ) {
-            $this->createRoleNotification(
-                user:
-                    $user,
-
-                type:
-                    'admin_user_account_' .
-                    $account->id,
-
-                title:
-                    'User Account Activity',
-
-                message:
-                    $account->name .
-                    ' (' .
-                    $account->username .
-                    ') has a QRPass ' .
-                    $account->role .
-                    ' account with status ' .
-                    ucfirst(
-                        (string) (
-                            $account->status ??
-                            'approved'
-                        )
-                    ) .
-                    '.'
-            );
-        }
+    private function syncSysAdminNotifications(User $user): void
+    {
+        // Serialize syncs for this administrator to avoid duplicate rows from concurrent polling.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user) {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $existing = Notification::where('user_id', $user->id)
+                ->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_'])
+                ->pluck('type')->flip();
+            \App\Models\AuditLog::where('created_at', '>=', now()->subDays(7))
+                ->chunkById(500, function ($logs) use ($user, $existing) {
+                    foreach ($logs as $log) {
+                        $type = 'admin_audit_' . $log->id;
+                        if ($existing->has($type)) continue;
+                        $text = strtolower((string) $log->event_type . ' ' . (string) $log->action);
+                        $status = strtolower((string) $log->status);
+                        if (in_array($status, ['error', 'failed', 'warning'], true)) {
+                            $title = 'Errors';
+                        } elseif (str_contains($text, 'logout') || str_contains($text, 'log out') || str_contains($text, 'sign out')) {
+                            $title = 'Logout';
+                        } elseif (str_contains($text, 'login') || str_contains($text, 'log in') || str_contains($text, 'sign in')) {
+                            $title = 'Login';
+                        } elseif (str_contains($text, 'create') || str_contains($text, 'update') || str_contains($text, 'delete') || str_contains($text, 'approval') || str_contains($text, 'status_change')) {
+                            $title = 'Data Changes';
+                        } else {
+                            continue;
+                        }
+                        $description = trim((string) $log->description);
+                        $notification = new Notification([
+                            'user_id' => $user->id,
+                            'type' => $type,
+                            'title' => $title,
+                            'message' => $description !== '' ? $description : ((string) $log->actor_name . ' - ' . (string) $log->action),
+                            'is_read' => false,
+                            'read_at' => null,
+                        ]);
+                        $notification->created_at = $log->created_at;
+                        $notification->save();
+                    }
+                });
+        });
     }
 
 
