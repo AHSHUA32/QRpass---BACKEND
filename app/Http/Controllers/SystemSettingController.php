@@ -108,6 +108,8 @@ class SystemSettingController extends Controller
                     'max:20',
                 ],
 
+                'qr_code_validity_minutes' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1440'],
+
                 'qr_code_validity_months' => [
                     'required',
                     'integer',
@@ -373,6 +375,7 @@ class SystemSettingController extends Controller
             'qr_code_validity_months' =>
                 $settings
                     ->qr_code_validity_months,
+            'qr_code_validity_minutes' => $settings->qr_code_validity_minutes,
 
             'two_factor_enabled' =>
                 $settings
@@ -457,6 +460,7 @@ class SystemSettingController extends Controller
                     'qr_code_validity_months' =>
                         $settings
                             ->qr_code_validity_months,
+                    'qr_code_validity_minutes' => $settings->qr_code_validity_minutes,
 
                     'two_factor_enabled' =>
                         $settings

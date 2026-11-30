@@ -426,7 +426,7 @@ class RegisteredItemController extends Controller
 
                     $isExpired =
                         $item->qr_expires_at &&
-                        now()->greaterThan(
+                        now()->greaterThanOrEqualTo(
                             $item->qr_expires_at
                         );
 
@@ -518,6 +518,9 @@ class RegisteredItemController extends Controller
             )
         );
 
+        $validityMinutes = $settings?->qr_code_validity_minutes;
+        $validityUnit = $validityMinutes !== null ? 'minute' : 'month';
+        $validityDuration = $validityMinutes !== null ? (int) $validityMinutes : $validityMonths;
         $approvedAt = now();
 
         if ($item->status !== 'approved') {
@@ -542,7 +545,9 @@ class RegisteredItemController extends Controller
             );
 
             $item->qr_expires_at =
-            $approvedAt->copy()->addMonths($validityMonths);
+            $validityMinutes !== null
+                ? $approvedAt->copy()->addMinutes($validityDuration)
+                : $approvedAt->copy()->addMonths($validityMonths);
 
         $item->save();
 
@@ -560,10 +565,10 @@ class RegisteredItemController extends Controller
                 'Your item "' .
                 $item->item_name .
                 '" has been approved. Your QR code is now available and is valid for ' .
-                $validityMonths .
-                ' month' .
+                $validityDuration .
+                ' ' . $validityUnit .
                 (
-                    $validityMonths === 1
+                    $validityDuration === 1
                         ? ''
                         : 's'
                 ) .
@@ -622,8 +627,10 @@ class RegisteredItemController extends Controller
                 'qr_code' =>
                     $item->qr_code,
 
-                'qr_validity_months' =>
-                    $validityMonths,
+                'qr_validity_months' => $validityMinutes === null ? $validityMonths : null,
+                'qr_validity_minutes' => $validityMinutes,
+                'qr_validity_unit' => $validityUnit,
+                'qr_validity_duration' => $validityDuration,
 
                 'qr_expires_at' =>
                     $item->qr_expires_at,
@@ -643,8 +650,10 @@ class RegisteredItemController extends Controller
             'message' =>
                 'Item approved successfully.',
 
-            'qr_validity_months' =>
-                $validityMonths,
+            'qr_validity_months' => $validityMinutes === null ? $validityMonths : null,
+            'qr_validity_minutes' => $validityMinutes,
+            'qr_validity_unit' => $validityUnit,
+            'qr_validity_duration' => $validityDuration,
 
             'qr_expires_at' =>
                 $item->qr_expires_at,
@@ -713,7 +722,7 @@ class RegisteredItemController extends Controller
 
         if (
             $item->qr_expires_at &&
-            now()->greaterThan(
+            now()->greaterThanOrEqualTo(
                 $item->qr_expires_at
             )
         ) {

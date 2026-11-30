@@ -17,6 +17,7 @@ class SystemSetting extends Model
         'session_timeout',
         'max_login_attempts',
         'qr_code_validity_months',
+        'qr_code_validity_minutes',
         'two_factor_enabled',
     ];
 
@@ -24,6 +25,7 @@ class SystemSetting extends Model
         'session_timeout' => 'integer',
         'max_login_attempts' => 'integer',
         'qr_code_validity_months' => 'integer',
+        'qr_code_validity_minutes' => 'integer',
         'two_factor_enabled' => 'boolean',
     ];
 }
