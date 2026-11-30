@@ -732,9 +732,13 @@ if ($request->hasFile('photo')) {
             return DB::transaction(function () use ($id, $user, $checks) {
                 $item = LostFoundItem::lockForUpdate()->findOrFail($id);
                 abort_unless(strtolower((string) $item->report_type) === 'found' && strtolower((string) $item->status) === 'pending' && (int) $item->claimed_by === (int) $checks['claimant_id'] && !empty($item->claim_details), 422, 'The pending claim has changed or is missing ownership details. Refresh and review it again.');
+                // QRPASS_TIME_ENTRY_EXIT_V1: preserve request time; claimed_at means actual release time.
+                $releasedAt = now();
+                $requestedAt = $item->claimed_at?->toISOString();
+                $item->claimed_at = $releasedAt;
                 $item->status = 'Claimed';
                 $item->processed_by_user_id = $user->id;
-                $item->claim_details = array_merge($item->claim_details, ['verified_by' => $user->id, 'verified_at' => now()->toISOString(), 'id_verified' => true, 'description_verified' => true, 'proof_verified' => true]);
+                $item->claim_details = array_merge($item->claim_details, ['requested_at' => $item->claim_details['requested_at'] ?? $requestedAt, 'verified_by' => $user->id, 'verified_at' => $releasedAt->toISOString(), 'id_verified' => true, 'description_verified' => true, 'proof_verified' => true]);
                 $item->save();
                 $this->notifyConcernedStudent($item->claimed_by, $item, 'claimed', 'Item Claim Approved', 'CSU has verified your claim for "' . $item->item_name . '". Item release confirmed.');
                 $this->notifySecurityOfEvent($item, 'claimed', 'Item Released', 'Claim verified and item "' . $item->item_name . '" released.');

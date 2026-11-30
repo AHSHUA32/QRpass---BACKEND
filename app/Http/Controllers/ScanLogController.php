@@ -19,9 +19,10 @@ class ScanLogController extends Controller
             'direction' => 'required|in:IN,OUT',
         ]);
 
-        $item = RegisteredItem::findOrFail(
-            $request->registered_item_id
-        );
+        // QRPASS_TIME_ENTRY_EXIT_V1
+        abort_unless($request->user()->role === 'security', 403);
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request) {
+        $item = RegisteredItem::lockForUpdate()->findOrFail($request->registered_item_id);
 
         if ($item->status !== 'approved') {
             return response()->json([
@@ -29,6 +30,9 @@ class ScanLogController extends Controller
             ], 403);
         }
 
+        if (empty($item->qr_code) || ($item->qr_expires_at && now()->greaterThanOrEqualTo($item->qr_expires_at)) || \App\Models\SecurityIncident::where('registered_item_id', $item->id)->where('status', 'Flagged')->exists()) {
+            return response()->json(['message' => 'This QR permit is not active or is flagged.'], 403);
+        }
         $log = ScanLog::create([
             'registered_item_id' => $item->id,
             'scanned_by' => $request->user()->id,
@@ -72,10 +76,23 @@ class ScanLogController extends Controller
                 user: $request->user()
             );
 
+        if (\App\Models\User::whereKey($item->user_id)->where('role', 'student')->where('status', 'approved')->exists()) {
+            $direction = $log->direction;
+            \App\Models\Notification::firstOrCreate([
+                'user_id' => $item->user_id,
+                'type' => 'student_scan_' . $log->id . '_' . strtolower($direction),
+            ], [
+                'title' => $direction === 'IN' ? 'Item Entry Recorded' : 'Item Exit Recorded',
+                'message' => 'Your item "' . $item->item_name . '" (' . $item->qr_code . ') was recorded as ' . $direction . ' at ' . $log->gate . '.',
+                'is_read' => false,
+                'read_at' => null,
+            ]);
+        }
         return response()->json([
             'message' => 'Scan logged successfully.',
             'log' => $log,
         ], 201);
+        });
     }
 
     // Security - view scan logs
