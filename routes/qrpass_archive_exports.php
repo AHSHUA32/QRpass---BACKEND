@@ -1,7 +1,7 @@
 <?php
 // QRPass archive exports: included INSIDE the protected auth:sanctum sysadmin route group.
 // Uses no additional Composer dependencies. XLSX needs PHP ext-zip enabled.
-Route::get('/archive/{id}/export/{format}', function (Request $request, string $id, string $format) use ($qrpassGuard) {
+Route::get('/archive/{id}/export/{format}', function (\Illuminate\Http\Request $request, string $id, string $format) use ($qrpassGuard) {
     $qrpassGuard($request);
     if (!Str::isUuid($id) || !in_array($format, ['xlsx', 'pdf'], true)) abort(404);
     $disk = Storage::disk('local');
