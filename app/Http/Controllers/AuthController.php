@@ -77,7 +77,7 @@ class AuthController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $lockMinutes = 15;
+        $lockMinutes = 1;
 
         // QRPASS_ACCOUNT_LOCKOUT_V2: shared persistent cache, independent of IP.
         $user = User::where('username', $loginId)->first();
