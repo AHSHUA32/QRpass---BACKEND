@@ -405,16 +405,25 @@ class NotificationController extends Controller
             User::whereKey($user->id)->lockForUpdate()->firstOrFail();
             $existing = Notification::where('user_id', $user->id)
                 ->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_'])
-                ->pluck('type')->flip();
+                ->pluck('title', 'type');
             \App\Models\AuditLog::where('created_at', '>=', now()->subDays(7))
                 ->chunkById(500, function ($logs) use ($user, $existing) {
                     foreach ($logs as $log) {
                         $type = 'admin_audit_' . $log->id;
-                        if ($existing->has($type)) continue;
+                        // QRPASS_ACCOUNT_CREATED_V1
+                        $isCreated = strtolower((string) $log->action) === 'create_user' && strtolower((string) $log->status) === 'success';
+                        if ($existing->has($type)) {
+                            if ($isCreated && $existing->get($type) === 'Data Changes') {
+                                Notification::where('user_id', $user->id)->where('type', $type)->update(['title' => 'Created']);
+                            }
+                            continue;
+                        }
                         $text = strtolower((string) $log->event_type . ' ' . (string) $log->action);
                         $status = strtolower((string) $log->status);
                         if (in_array($status, ['error', 'failed', 'warning'], true)) {
                             $title = 'Errors';
+                        } elseif ($isCreated) {
+                            $title = 'Created';
                         } elseif (str_contains($text, 'logout') || str_contains($text, 'log out') || str_contains($text, 'sign out')) {
                             $title = 'Logout';
                         } elseif (str_contains($text, 'login') || str_contains($text, 'log in') || str_contains($text, 'sign in')) {

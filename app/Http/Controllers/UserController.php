@@ -76,12 +76,15 @@ class UserController extends Controller
                 'in:student,security,pco,sysadmin',
             ],
 
+            // QRPASS_ACCOUNT_CREATED_V1
+            'contact_number' => ['nullable', 'string', 'regex:/\A09[0-9]{9}\z/'],
             'password' => [
                 'required',
                 'string',
                 'min:6',
             ],
         ], [
+            'contact_number.regex' => 'Enter an 11-digit mobile number in 09XXXXXXXXX format.',
             'username.unique' => 'This ID number has already been taken.',
         ]);
 
@@ -126,6 +129,7 @@ class UserController extends Controller
         }
 
         $user = User::create([
+            'contact_number' => $validated['contact_number'] ?? null,
             'name' =>
                 $validated['name'],
 
