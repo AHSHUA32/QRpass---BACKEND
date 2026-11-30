@@ -558,6 +558,9 @@ Route::middleware([
             ]
         );
 
+        // QRPASS_NOTIFICATION_LIFECYCLE_V1
+        Route::delete('/notifications/read', [NotificationController::class, 'clearRead']);
+
         Route::put(
             '/notifications/read-all',
             [

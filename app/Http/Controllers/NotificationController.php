@@ -29,6 +29,75 @@ class NotificationController extends Controller
     |
     */
 
+    // QRPASS_NOTIFICATION_LIFECYCLE_V1
+    private function visibleNotifications(User $user)
+    {
+        $query = Notification::where('user_id', $user->id)->whereNull('dismissed_at');
+        if ($user->role === 'sysadmin') {
+            $audit = \App\Models\AuditLog::query()->selectRaw("CONCAT('admin_audit_', id)");
+            if (\Illuminate\Support\Facades\Schema::hasColumn('audit_logs', 'qrpass_archived_at')) {
+                $audit->whereNull('qrpass_archived_at');
+            }
+            if (\Illuminate\Support\Facades\Schema::hasColumn('audit_logs', 'archived_at')) {
+                $audit->whereNull('archived_at');
+            }
+            $query->whereIn('type', $audit);
+        }
+        if ($user->role === 'security') {
+            $query->where(function ($q) {
+                $q->whereNull('type')->orWhereRaw('LEFT(type, ?) <> ?', [20, 'security_item_ready_']);
+            });
+        }
+        return $query;
+    }
+
+    private function dismissReadIds(User $user, array $ids): int
+    {
+        if (!$ids) return 0;
+        $query = Notification::where('user_id', $user->id)->where('is_read', true)->whereNull('dismissed_at')->whereIn('id', $ids);
+        // Retain compact deduplication markers for events with stable source IDs.
+        $stable = function ($q) {
+            foreach (['admin_audit_', 'security_incident_', 'security_lost_found_', 'student_lost_found_'] as $prefix) {
+                $q->orWhereRaw('LEFT(type, ?) = ?', [strlen($prefix), $prefix]);
+            }
+        };
+        $count = (clone $query)->where($stable)->update(['dismissed_at' => now(), 'message' => '', 'title' => 'Dismissed']);
+        $count += (clone $query)->where(function ($q) use ($stable) {
+            $q->whereNull('type')->orWhereNot($stable);
+        })->delete();
+        return $count;
+    }
+
+    private function cleanupRead(User $user): void
+    {
+        $expired = $this->visibleNotifications($user)->where('is_read', true)
+            ->where('read_at', '<=', now()->subDays(7))->pluck('id')->all();
+        foreach (array_chunk($expired, 500) as $ids) $this->dismissReadIds($user, $ids);
+        $excess = max(0, $this->visibleNotifications($user)->count() - 100);
+        if ($excess > 0) {
+            $ids = $this->visibleNotifications($user)->where('is_read', true)
+                ->orderBy('created_at')->orderBy('id')->limit($excess)->pluck('id')->all();
+            foreach (array_chunk($ids, 500) as $chunk) $this->dismissReadIds($user, $chunk);
+        }
+        // Audit synchronization only considers the last seven days. Its older
+        // dismissal markers can be deleted without recreating the old alerts.
+        Notification::where('user_id', $user->id)->whereNotNull('dismissed_at')
+            ->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_'])
+            ->where('created_at', '<', now()->subDays(7))->delete();
+    }
+
+    public function clearRead(Request $request)
+    {
+        $user = $request->user();
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($user) {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $ids = $this->visibleNotifications($user)->where('is_read', true)->pluck('id')->all();
+            $count = 0;
+            foreach (array_chunk($ids, 500) as $chunk) $count += $this->dismissReadIds($user, $chunk);
+            return response()->json(['message' => 'Read notifications cleared.', 'cleared' => $count]);
+        });
+    }
+
     public function index(Request $request)
     {
         $user =
@@ -65,23 +134,11 @@ class NotificationController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $notificationsQuery =
-            Notification::where(
-                'user_id',
-                $user->id
-            );
-
-        // QRPASS_CSU_NO_PERMIT_READY_V1
-        if ($user->role === 'security') {
-            $notificationsQuery->where(function ($query) {
-                $query->whereNull('type')->orWhereRaw('LEFT(type, ?) <> ?', [20, 'security_item_ready_']);
-            });
-        }
-
-        // QRPASS_SYSADMIN_AUDIT_FEED_V2
-        if ($user->role === 'sysadmin') {
-            $notificationsQuery->whereRaw('LEFT(type, ?) = ?', [12, 'admin_audit_']);
-        }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user) {
+            User::whereKey($user->id)->lockForUpdate()->firstOrFail();
+            $this->cleanupRead($user);
+        });
+        $notificationsQuery = $this->visibleNotifications($user);
 
         $notifications =
             $notificationsQuery
@@ -128,7 +185,7 @@ class NotificationController extends Controller
                 'user_id',
                 $request->user()->id
             )
-                ->findOrFail(
+                ->whereNull('dismissed_at')->findOrFail(
                     $id
                 );
 
@@ -161,14 +218,7 @@ class NotificationController extends Controller
     public function markAllRead(
         Request $request
     ) {
-        Notification::where(
-            'user_id',
-            $request->user()->id
-        )
-            ->where(
-                'is_read',
-                false
-            )
+        $this->visibleNotifications($request->user())->where('is_read', false)
             ->update([
                 'is_read' =>
                     true,
