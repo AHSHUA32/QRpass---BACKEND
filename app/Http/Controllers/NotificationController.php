@@ -152,6 +152,20 @@ class NotificationController extends Controller
                 return preg_match('/^security_lost_found_([0-9]+)_(found|lost)$/', (string) $notice->type, $match) && $ownIds->has($match[1]);
             })->values();
         }
+        // QRPASS_ACTOR_ROLE_BADGE_V1: event-time role, never recipient role.
+        if ($user->role === 'sysadmin') {
+            $ids = $notifications->map(function ($notice) {
+                return preg_match('/^admin_audit_([0-9]+)$/', (string) $notice->type, $m) ? $m[1] : null;
+            })->filter()->unique()->values();
+            $logs = \App\Models\AuditLog::whereIn('id', $ids)->get(['id', 'metadata'])->keyBy('id');
+            foreach ($notifications as $notice) {
+                if (!preg_match('/^admin_audit_([0-9]+)$/', (string) $notice->type, $m)) continue;
+                $role = data_get($logs->get($m[1]), 'metadata.role');
+                if (in_array($role, ['student', 'security', 'csu', 'pco', 'sysadmin', 'admin'], true)) {
+                    $notice->setAttribute('actor_role', $role);
+                }
+            }
+        }
         $unreadCount =
             $notifications
                 ->where(
