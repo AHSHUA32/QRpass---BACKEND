@@ -252,6 +252,8 @@ Route::middleware([
         |--------------------------------------------------------------------------
         */
 
+        // QRPASS_CLAIM_PROOF_IMAGES_V1: multipart uploads use POST; keep existing PUT clients working.
+        Route::post('/lost-found/{id}/claim', [LostFoundItemController::class, 'claim']);
         Route::put(
             '/lost-found/{id}/claim',
             [
@@ -530,6 +532,7 @@ Route::middleware([
         'role:student,security'
     )->group(function () {
 
+        Route::get('/lost-found/{id}/claim-proof/{position}', [LostFoundItemController::class, 'claimProofImage'])->whereNumber('id')->whereNumber('position');
         Route::get(
             '/lost-found',
             [

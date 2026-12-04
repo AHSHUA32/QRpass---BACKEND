@@ -636,6 +636,18 @@ if ($request->hasFile('photo')) {
     |--------------------------------------------------------------------------
     */
 
+    public function claimProofImage(Request $request, $id, $position)
+    {
+        $user = $request->user();
+        $item = LostFoundItem::findOrFail($id);
+        abort_unless($user && ($user->role === 'security' || ($user->role === 'student' && (int) $item->claimed_by === (int) $user->id)), 403);
+        $proof = DB::table('qrpass_claim_proof_images')->where('lost_found_item_id', $item->id)->where('claimant_id', $item->claimed_by)->where('position', $position)->first();
+        abort_unless($proof, 404);
+        $bytes = base64_decode($proof->image_data, true);
+        abort_if($bytes === false, 404);
+        return response($bytes, 200, ['Content-Type' => $proof->mime_type, 'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
     public function claim(Request $request, $id)
     {
         $user = $request->user();
@@ -660,14 +672,34 @@ if ($request->hasFile('photo')) {
             'date_lost' => ['required', 'date_format:Y-m-d', 'before_or_equal:' . now('Asia/Manila')->toDateString()],
             'location_lost' => ['required', 'string', 'max:255'],
         ]);
-        return DB::transaction(function () use ($id, $user, $details) {
+        // QRPASS_CLAIM_PROOF_IMAGES_V1
+        $request->validate([
+            'proof_images' => ['sometimes', 'array', 'max:3'],
+            'proof_images.*' => ['required', 'file', 'image', 'mimes:jpeg,jpg,png', 'max:5120'],
+        ]);
+        $proofImages = $request->file('proof_images', []);
+        return DB::transaction(function () use ($id, $user, $details, $proofImages) {
             $item = LostFoundItem::lockForUpdate()->findOrFail($id);
             $status = strtolower((string) $item->status);
             $legacy = $status === 'pending' && (int) $item->claimed_by === (int) $user->id && empty($item->claim_details);
             abort_unless(strtolower((string) $item->report_type) === 'found' && (($status === 'found' && !$item->claimed_by) || $legacy), 422, 'This item is not available for a new claim.');
             $item->claimed_by = $user->id;
             $item->claimed_at = now();
-            $item->claim_details = array_merge($details, ['name' => $user->name, 'username' => $user->username]);
+            DB::table('qrpass_claim_proof_images')->where('lost_found_item_id', $item->id)->delete();
+            foreach ($proofImages as $index => $image) {
+                $mime = $image->getMimeType();
+                abort_unless(in_array($mime, ['image/jpeg', 'image/png'], true), 422, 'Invalid proof image type.');
+                $bytes = file_get_contents($image->getRealPath());
+                abort_if($bytes === false || strlen($bytes) > 5242880, 422, 'Invalid proof image size.');
+                DB::table('qrpass_claim_proof_images')->insert([
+                    'lost_found_item_id' => $item->id,
+                    'claimant_id' => $user->id,
+                    'position' => $index,
+                    'mime_type' => $mime,
+                    'image_data' => base64_encode($bytes),
+                ]);
+            }
+            $item->claim_details = array_merge($details, ['name' => $user->name, 'username' => $user->username, 'proof_image_count' => count($proofImages)]);
             $item->status = 'Pending';
             $item->save();
             $this->notifySecurityOfEvent($item, 'pending', 'New Claim Request', $user->name . ' submitted a claim for "' . $item->item_name . '". Review the claim details before release.');
