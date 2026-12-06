@@ -22,7 +22,7 @@ class SystemSettingController extends Controller
                 ['id' => 1],
                 [
                     'system_name' =>
-                        'QRPass',
+                        'QRpass',
 
                     'institution' =>
                         'University of Cebu - Main Campus',
@@ -47,7 +47,7 @@ class SystemSettingController extends Controller
                 ]
             );
 
-        $settings->system_name = 'QRPass';
+        $settings->system_name = 'QRpass';
 
         return response()->json([
             'settings' =>
@@ -72,7 +72,7 @@ class SystemSettingController extends Controller
         */
 
         // QRPASS_FIXED_BRAND_API_V1: product name is not client-configurable.
-        $request->merge(['system_name' => 'QRPass']);
+        $request->merge(['system_name' => 'QRpass']);
         $validated =
             $request->validate([
                 'system_name' => [
@@ -139,7 +139,7 @@ class SystemSettingController extends Controller
                 ['id' => 1],
                 [
                     'system_name' =>
-                        'QRPass',
+                        'QRpass',
 
                     'institution' =>
                         'University of Cebu - Main Campus',
@@ -170,7 +170,7 @@ class SystemSettingController extends Controller
         | TWO-FACTOR AUTHENTICATION EMAIL SAFEGUARD
         |--------------------------------------------------------------------------
         |
-        | QRPass uses email-based two-factor authentication.
+        | QRpass uses email-based two-factor authentication.
         |
         | Before global 2FA can be enabled, every approved account must have
         | a valid-looking and usable email address.
@@ -421,7 +421,7 @@ class SystemSettingController extends Controller
                 $request
                     ->user()
                     ->name .
-                ' updated the QRPass system settings.',
+                ' updated the QRpass system settings.',
 
             eventType:
                 'update',
