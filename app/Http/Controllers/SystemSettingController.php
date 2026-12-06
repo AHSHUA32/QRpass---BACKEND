@@ -22,7 +22,7 @@ class SystemSettingController extends Controller
                 ['id' => 1],
                 [
                     'system_name' =>
-                        'QRpass',
+                        'QRPass',
 
                     'institution' =>
                         'University of Cebu - Main Campus',
@@ -47,6 +47,8 @@ class SystemSettingController extends Controller
                 ]
             );
 
+        $settings->system_name = 'QRPass';
+
         return response()->json([
             'settings' =>
                 $settings,
@@ -69,6 +71,8 @@ class SystemSettingController extends Controller
         |--------------------------------------------------------------------------
         */
 
+        // QRPASS_FIXED_BRAND_API_V1: product name is not client-configurable.
+        $request->merge(['system_name' => 'QRPass']);
         $validated =
             $request->validate([
                 'system_name' => [
@@ -135,7 +139,7 @@ class SystemSettingController extends Controller
                 ['id' => 1],
                 [
                     'system_name' =>
-                        'QRpass',
+                        'QRPass',
 
                     'institution' =>
                         'University of Cebu - Main Campus',
