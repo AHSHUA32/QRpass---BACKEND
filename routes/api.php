@@ -347,6 +347,8 @@ Route::middleware([
         |--------------------------------------------------------------------------
         */
 
+        // QRPASS_EDIT_PHOTO_V1
+        Route::post('/lost-found/{id}/photo', [LostFoundItemController::class, 'updatePhoto'])->whereNumber('id');
         Route::put(
             '/lost-found/{id}',
             [

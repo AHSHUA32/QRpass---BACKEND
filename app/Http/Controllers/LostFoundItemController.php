@@ -429,6 +429,38 @@ if ($request->hasFile('photo')) {
     |
     */
 
+
+    // QRPASS_EDIT_PHOTO_V1: photo-only edit, independent of ownership and status.
+    public function updatePhoto(Request $request, $id)
+    {
+        abort_unless($request->user() && $request->user()->role === 'security', 403);
+        $request->validate([
+            'photo' => ['required_without:remove_photo', 'image', 'mimes:jpeg,jpg,png,webp', 'max:5120'],
+            'remove_photo' => ['sometimes', 'boolean'],
+        ]);
+        $remove = $request->boolean('remove_photo');
+        abort_if($remove && $request->hasFile('photo'), 422, 'Choose upload or removal, not both.');
+        abort_unless($remove || $request->hasFile('photo'), 422, 'Select an image.');
+        $newPath = null;
+        try {
+            $item = DB::transaction(function () use ($request, $id, $remove, &$newPath) {
+                $item = LostFoundItem::whereKey($id)->lockForUpdate()->firstOrFail();
+                if (!$remove) {
+                    $newPath = $request->file('photo')->store('lost-found', 'public');
+                    if (!$newPath) throw new \RuntimeException('Unable to store image.');
+                }
+                $item->photo_path = $newPath;
+                $item->saveOrFail();
+                return $item;
+            });
+        } catch (\Throwable $e) {
+            // Keep uploaded bytes if commit outcome is uncertain; avoid broken references.
+            throw $e;
+        }
+        // Retain old bytes for recovery. Removal only detaches the photo from this report.
+        return response()->json(['message' => 'Item photo updated successfully.', 'item' => $item]);
+    }
+
     public function update(Request $request, $id)
     {
         $user = $request->user();
