@@ -694,6 +694,10 @@ class RegisteredItemController extends Controller
             ], 404);
         }
 
+        if (!$item->user || $item->user->qrpass_revoked_at !== null) {
+            return response()->json(['message'=>'The owner account is revoked or unavailable.','verified'=>false], 403);
+        }
+
         if ($item->status !== 'approved') {
             return response()->json([
                 'message' =>

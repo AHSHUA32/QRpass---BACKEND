@@ -228,6 +228,7 @@ class UserController extends Controller
     ) {
         $user =
             User::findOrFail($id);
+        abort_if($user->qrpass_revoked_at !== null, 422, 'Restore account before editing.');
 
 
         /*

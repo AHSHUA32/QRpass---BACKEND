@@ -24,6 +24,9 @@ class ScanLogController extends Controller
         return \Illuminate\Support\Facades\DB::transaction(function () use ($request) {
         $item = RegisteredItem::lockForUpdate()->findOrFail($request->registered_item_id);
 
+        $owner = \App\Models\User::whereKey($item->user_id)->lockForUpdate()->first();
+        abort_if(!$owner || $owner->qrpass_revoked_at !== null, 403, 'The owner account is revoked or unavailable.');
+
         if ($item->status !== 'approved') {
             return response()->json([
                 'message' => 'Only approved items can be logged.',

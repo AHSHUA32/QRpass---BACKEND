@@ -707,6 +707,8 @@ Route::middleware([
         Route::put('/users/{id}/revoke', [QrpassAccessRevocationController::class, 'revoke'])
             ->middleware('permission:manage_users');
 
+        Route::put('/users/{id}/restore', [QrpassAccessRevocationController::class, 'restore'])->middleware('permission:manage_users');
+
         Route::put('/users/{id}/status', [QrpassAccessRevocationController::class, 'updateStatus'])->middleware(
             'permission:manage_users'
         );
