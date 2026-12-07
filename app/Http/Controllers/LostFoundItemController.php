@@ -572,7 +572,10 @@ if ($request->hasFile('photo')) {
             ];
         }
 
+        $rules['photo'] = ['sometimes', 'required', 'image', 'mimes:jpeg,jpg,png,webp', 'max:5120'];
+        $rules['remove_photo'] = ['sometimes', 'boolean'];
         $validated = $request->validate($rules);
+        abort_if($request->boolean('remove_photo') && $request->hasFile('photo'), 422, 'Choose upload or removal, not both.');
 
         $item->item_name =
             trim($validated['item_name']);
@@ -644,7 +647,16 @@ if ($request->hasFile('photo')) {
         $item->processed_by_user_id =
             $user->id;
 
-        $item->save();
+        // QRPASS_EDIT_PHOTO_V2: save photo reference and report details in one SQL write.
+        if ($request->boolean('remove_photo')) {
+            $item->photo_path = null;
+        } elseif ($request->hasFile('photo')) {
+            $newPath = $request->file('photo')->store('lost-found', 'public');
+            if (!$newPath) throw new \RuntimeException('Unable to store image.');
+            $item->photo_path = $newPath;
+        }
+        // Retain prior image bytes for recovery; never delete the old file on edit.
+        $item->saveOrFail();
 
         $item->load([
             'finder:id,name,username,role',
@@ -998,9 +1010,11 @@ if ($request->hasFile('photo')) {
             abort(404);
         }
 
-        return response()->file(
-            $path
-        );
+        return response()->file($path, [
+            'Cache-Control' => 'no-store, no-cache, must-revalidate, max-age=0',
+            'Pragma' => 'no-cache',
+            'Expires' => '0',
+        ]);
     }
     private function normalizeReportDate(string $value): string
     {
