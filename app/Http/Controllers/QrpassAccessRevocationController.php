@@ -18,6 +18,7 @@ class QrpassAccessRevocationController extends Controller
             if ((int)$actor->id === (int)$user->id && $request->status === 'inactive') {
                 return response()->json(['message' => 'You cannot disable your own administrator account.'], 422);
             }
+            abort_if($user->qrpass_permanently_revoked_at !== null, 422, 'Permanently revoked accounts cannot be enabled.');
             abort_if($user->qrpass_revoked_at !== null, 422, 'Restore revoked accounts using Restore.');
             $previous = (string)$user->status;
             $user->status = $request->status;
@@ -62,12 +63,40 @@ class QrpassAccessRevocationController extends Controller
         }, 3);
     }
 
+    // QRPASS_PERMANENT_REVOKE_OFFICE_V3: permanent access restriction, not deletion.
+    public function permanentRevoke(Request $request, $id)
+    {
+        abort_unless($request->user()->role === 'sysadmin', 403);
+        $data = $request->validate(['reason' => 'required|string|min:5|max:500']);
+        $data['reason'] = trim($data['reason']);
+        abort_if(mb_strlen($data['reason']) < 5, 422, 'Enter a reason of at least 5 characters.');
+        $actor = $request->user();
+        return DB::transaction(function () use ($id, $actor, $data) {
+            $target = User::whereKey($id)->lockForUpdate()->firstOrFail();
+            abort_if((int)$actor->id === (int)$target->id, 422, 'Cannot permanently revoke your own account.');
+            abort_unless($target->qrpass_revoked_at !== null && $target->status === 'inactive', 422, 'Revoke the account before permanently revoking it.');
+            abort_if($target->qrpass_permanently_revoked_at !== null, 422, 'Account already permanently revoked.');
+            $previousReason = $target->qrpass_revocation_reason;
+            $target->qrpass_permanently_revoked_at = now();
+            $target->qrpass_revocation_reason = $data['reason'];
+            $target->status = 'inactive';
+            $target->save();
+            $target->tokens()->delete();
+            AuditLogger::log(action:'permanent_revoke_user', description:'Account access permanently revoked; historical records retained.', eventType:'status_change', module:'User Management', status:'success', metadata:['target_user_id'=>$target->id,'reason'=>$data['reason'],'previous_reason'=>$previousReason], user:$actor);
+            foreach (User::whereIn('role',['security','pco'])->where('status','approved')->get() as $staff) {
+                \App\Models\Notification::create(['user_id'=>$staff->id,'type'=>'account_permanently_revoked_'.$target->id,'title'=>'QRPass Account Permanently Revoked','message'=>'Account with ID '.$target->username.' has been permanently revoked. Do not accept its QR permits.','is_read'=>false]);
+            }
+            return response()->json(['message'=>'Account permanently revoked. Historical records retained.']);
+        }, 3);
+    }
+
     public function restore(Request $request, $id)
     {
         abort_unless($request->user()->role === 'sysadmin', 403);
         $actor = $request->user();
         return DB::transaction(function () use ($id, $actor) {
             $target = User::whereKey($id)->lockForUpdate()->firstOrFail();
+            abort_if($target->qrpass_permanently_revoked_at !== null, 422, 'Permanently revoked accounts cannot be restored.');
             abort_unless($target->qrpass_revoked_at !== null, 422, 'Account is not revoked.');
             foreach (['id'=>trim((string)$target->username),'email'=>strtolower(trim((string)$target->email))] as $kind=>$value) {
                 abort_if(DB::table('qrpass_blocked_identifiers')->where('kind',$kind)->where('identifier_hash',hash('sha256',$value))->exists(), 409, 'Legacy identifier block requires administrator review.');

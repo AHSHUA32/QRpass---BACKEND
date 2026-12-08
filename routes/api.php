@@ -636,7 +636,7 @@ Route::middleware([
                 SystemSettingController::class,
                 'update',
             ]
-        );
+        )->middleware(\App\Http\Middleware\QrpassMonthsOnlyValidity::class);
 
 
         /*
@@ -710,6 +710,7 @@ Route::middleware([
             ->middleware('permission:manage_users');
 
         Route::put('/users/{id}/restore', [QrpassAccessRevocationController::class, 'restore'])->middleware('permission:manage_users');
+        Route::put('/users/{id}/permanent-revoke', [QrpassAccessRevocationController::class, 'permanentRevoke'])->middleware('permission:manage_users');
 
         Route::put('/users/{id}/status', [QrpassAccessRevocationController::class, 'updateStatus'])->middleware(
             'permission:manage_users'
